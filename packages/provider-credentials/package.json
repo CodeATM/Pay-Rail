@@ -1,0 +1,19 @@
+{
+  "name": "@payrail/provider-credentials",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./encrypt": "./src/encrypt.ts",
+    "./decrypt": "./src/decrypt.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@aws-sdk/client-kms": "^3.1173.0"
+  }
+}

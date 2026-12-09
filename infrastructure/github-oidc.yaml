@@ -1,0 +1,463 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Stage-scoped GitHub Actions deploy role and split API/worker Lambda execution
+  roles for PayRail. Deploy once per stage after github-oidc-provider.yaml
+  exists. The provider-credentials KMS key is created by sst.config.ts with the
+  other stage resources. The OIDC trust uses immutable GitHub subject claims
+  and explicit branch/event conditions.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: >-
+      One GitHub OIDC provider is shared account-wide; this stack creates the
+      per-environment deploy role and separate API and worker Lambda execution
+      roles. SST creates the stage KMS key and alias alongside the app resources.
+    must:
+      - Deploy in eu-north-1 only.
+      - Supply immutable GitHub owner/repository IDs; the old name-only subject is rejected.
+      - Only dev/dev, staging/staging and production/main mappings are valid.
+      - The API role is the only runtime role named by the SST-managed KMS key policy.
+      - Do not rely on this template to replace SST state or infrastructure diff review.
+    owner: PayRail
+
+Parameters:
+  GitHubOrg:
+    Type: String
+    Description: GitHub organization or user that owns the repository.
+  GitHubRepo:
+    Type: String
+    Description: GitHub repository name.
+  GitHubOwnerId:
+    Type: String
+    AllowedPattern: "[0-9]+"
+    Description: Immutable GitHub owner ID from GET /repos/{owner}/{repo} (owner.id).
+  GitHubRepoId:
+    Type: String
+    AllowedPattern: "[0-9]+"
+    Description: Immutable GitHub repository ID from GET /repos/{owner}/{repo} (id).
+  GitHubEnvironment:
+    Type: String
+    Default: development
+    AllowedValues:
+      - development
+      - staging
+      - production
+    Description: Must exactly match the GitHub Environment used by the deploy workflow.
+  SSTStage:
+    Type: String
+    Default: dev
+    AllowedValues:
+      - dev
+      - staging
+      - production
+    Description: SST stage. The legacy stage "prod" is intentionally not allowed.
+  GitHubBranch:
+    Type: String
+    Default: dev
+    AllowedValues:
+      - dev
+      - staging
+      - main
+    Description: Branch that is allowed to trigger this environment's deploy workflow.
+
+Rules:
+  RegionIsEuNorth1:
+    Assertions:
+      - AssertDescription: PayRail deploy roles must be created in eu-north-1.
+        Assert: !Equals [!Ref AWS::Region, eu-north-1]
+  ValidStageMapping:
+    Assertions:
+      - AssertDescription: >-
+          GitHubEnvironment, SSTStage and GitHubBranch must form an approved
+          dev, staging or production combination.
+        Assert: !Or
+          - !And
+              - !Equals [!Ref GitHubEnvironment, development]
+              - !Equals [!Ref SSTStage, dev]
+              - !Equals [!Ref GitHubBranch, dev]
+          - !And
+              - !Equals [!Ref GitHubEnvironment, staging]
+              - !Equals [!Ref SSTStage, staging]
+              - !Equals [!Ref GitHubBranch, staging]
+          - !And
+              - !Equals [!Ref GitHubEnvironment, production]
+              - !Equals [!Ref SSTStage, production]
+              - !Equals [!Ref GitHubBranch, main]
+
+Resources:
+  GitHubDeployRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Deploy role assumed by GitHub Actions OIDC. Permissions are limited
+          to PayRail-named resources, stage-specific SST state and one Lambda
+          execution role.
+        must:
+          - Trust only the immutable subject for this environment and branch.
+          - Never grant iam:PassRole on arbitrary roles or wildcard service actions.
+    Properties:
+      RoleName: !Sub "payrail-github-deploy-${GitHubEnvironment}"
+      Description: !Sub "PayRail deploy role for ${GitHubEnvironment} / stage ${SSTStage}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubOrg}@${GitHubOwnerId}/${GitHubRepo}@${GitHubRepoId}:environment:${GitHubEnvironment}"
+                token.actions.githubusercontent.com:repository_owner: !Ref GitHubOrg
+                token.actions.githubusercontent.com:repository_owner_id: !Ref GitHubOwnerId
+                token.actions.githubusercontent.com:repository: !Sub "${GitHubOrg}/${GitHubRepo}"
+                token.actions.githubusercontent.com:repository_id: !Ref GitHubRepoId
+                token.actions.githubusercontent.com:environment: !Ref GitHubEnvironment
+                token.actions.githubusercontent.com:ref: !Sub "refs/heads/${GitHubBranch}"
+                token.actions.githubusercontent.com:ref_type: branch
+                token.actions.githubusercontent.com:job_workflow_ref: !Sub "${GitHubOrg}/${GitHubRepo}/.github/workflows/deploy.yml@refs/heads/${GitHubBranch}"
+                token.actions.githubusercontent.com:event_name:
+                  - push
+                  - workflow_dispatch
+      Policies:
+        - PolicyName: PayRailDeployPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: CallerIdentity
+                Effect: Allow
+                Action: sts:GetCallerIdentity
+                Resource: "*"
+
+              - Sid: SSTBootstrapParameter
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:PutParameter
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sst/bootstrap"
+
+              # SST older versions may still read and delete this legacy
+              # pointer during bootstrap. It is exact, not a wildcard path.
+              - Sid: SSTLegacyBootstrapAssetParameter
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:DeleteParameter
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sst/bootstrap/asset"
+
+              - Sid: SSTStagePassphrase
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:PutParameter
+                  - ssm:DeleteParameter
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sst/passphrase/payrail/${SSTStage}"
+
+              # KMS does not expose a per-parameter ARN to IAM. The ViaService
+              # and CallerAccount conditions keep this to SSM decrypts in this
+              # account and region.
+              - Sid: DecryptSSTPassphrase
+                Effect: Allow
+                Action: kms:Decrypt
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
+                    kms:CallerAccount: !Ref AWS::AccountId
+
+              - Sid: SSTBootstrapBuckets
+                Effect: Allow
+                Action:
+                  - s3:CreateBucket
+                  - s3:PutBucketVersioning
+                  - s3:PutBucketNotificationConfiguration
+                  - s3:PutBucketPolicy
+                  - s3:GetBucketPolicy
+                  - s3:DeleteBucket
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:s3:::sst-state-*"
+                  - !Sub "arn:${AWS::Partition}:s3:::sst-asset-*"
+
+              - Sid: SSTStateBucketList
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                  - s3:ListBucketVersions
+                  - s3:DeleteObjects
+                Resource: !Sub "arn:${AWS::Partition}:s3:::sst-state-*"
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - !Sub "app/payrail/${SSTStage}*"
+                      - !Sub "secret/payrail/${SSTStage}*"
+                      - !Sub "snapshot/payrail/${SSTStage}/*"
+                      - !Sub "update/payrail/${SSTStage}/*"
+                      - !Sub "summary/payrail/${SSTStage}/*"
+                      - !Sub "eventlog/payrail/${SSTStage}/*"
+                      - !Sub "lock/payrail/${SSTStage}*"
+
+              - Sid: SSTAssetBucketList
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                  - s3:DeleteObjects
+                Resource: !Sub "arn:${AWS::Partition}:s3:::sst-asset-*"
+
+              - Sid: SSTStateObjects
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:DeleteObjectVersion
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:s3:::sst-state-*/app/payrail/${SSTStage}*"
+                  - !Sub "arn:${AWS::Partition}:s3:::sst-state-*/secret/payrail/${SSTStage}.json"
+                  - !Sub "arn:${AWS::Partition}:s3:::sst-state-*/snapshot/payrail/${SSTStage}/*"
+                  - !Sub "arn:${AWS::Partition}:s3:::sst-state-*/update/payrail/${SSTStage}/*"
+                  - !Sub "arn:${AWS::Partition}:s3:::sst-state-*/summary/payrail/${SSTStage}/*"
+                  - !Sub "arn:${AWS::Partition}:s3:::sst-state-*/eventlog/payrail/${SSTStage}/*"
+                  - !Sub "arn:${AWS::Partition}:s3:::sst-state-*/lock/payrail/${SSTStage}*"
+
+              - Sid: SSTAssetObjects
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::sst-asset-*/*"
+
+              - Sid: SSTBootstrapECR
+                Effect: Allow
+                Action:
+                  - ecr:CreateRepository
+                  - ecr:DescribeRepositories
+                Resource: !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/sst-asset"
+
+              - Sid: LambdaLifecycle
+                Effect: Allow
+                Action:
+                  - lambda:CreateFunction
+                  - lambda:GetFunction
+                  - lambda:GetFunctionConfiguration
+                  - lambda:UpdateFunctionCode
+                  - lambda:UpdateFunctionConfiguration
+                  - lambda:DeleteFunction
+                  - lambda:AddPermission
+                  - lambda:RemovePermission
+                  - lambda:GetPolicy
+                  - lambda:PublishVersion
+                  - lambda:TagResource
+                  - lambda:UntagResource
+                  - lambda:ListTags
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:payrail-*"
+
+              - Sid: ApiGatewayV2Lifecycle
+                Effect: Allow
+                Action:
+                  - apigateway:GET
+                  - apigateway:POST
+                  - apigateway:PATCH
+                  - apigateway:PUT
+                  - apigateway:DELETE
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis"
+                  - !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/*"
+
+              - Sid: CloudWatchLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:PutRetentionPolicy
+                  - logs:DeleteLogGroup
+                  - logs:DescribeLogGroups
+                  - logs:TagResource
+                  - logs:UntagResource
+                  - logs:ListTagsForResource
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/payrail-*"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/apigateway/*"
+
+              - Sid: PayRailRoleLifecycle
+                Effect: Allow
+                Action:
+                  - iam:GetRole
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:UpdateRole
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:AttachRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:PutRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:GetRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/payrail-*"
+
+              - Sid: PassOnlyPayRailApiExecutionRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt PayrailApiExecutionRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: lambda.amazonaws.com
+
+              - Sid: PassOnlyPayRailWorkerExecutionRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt PayrailWorkerExecutionRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: lambda.amazonaws.com
+
+              - Sid: DenyLongLivedCredentials
+                Effect: Deny
+                Action:
+                  - iam:CreateUser
+                  - iam:DeleteUser
+                  - iam:UpdateUser
+                  - iam:CreateAccessKey
+                  - iam:DeleteAccessKey
+                  - iam:UpdateAccessKey
+                  - iam:CreateLoginProfile
+                  - iam:UpdateLoginProfile
+                  - iam:DeleteLoginProfile
+                  - iam:AttachUserPolicy
+                  - iam:DetachUserPolicy
+                  - iam:PutUserPolicy
+                  - iam:DeleteUserPolicy
+                  - iam:CreatePolicy
+                  - iam:CreatePolicyVersion
+                  - iam:DeletePolicyVersion
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:user/*"
+      Tags:
+        - Key: Project
+          Value: PayRail
+        - Key: Environment
+          Value: !Ref SSTStage
+        - Key: ManagedBy
+          Value: CloudFormation
+        - Key: Owner
+          Value: PayRail
+
+  PayrailApiExecutionRole:
+    Type: AWS::IAM::Role
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Stable API execution role. SST passes this exact role so it cannot be
+          substituted with a broader role at deploy time.
+        must:
+          - Retain on stack deletion while a Lambda may still reference it.
+          - Grant only email queue producer access; the SST-managed KMS key policy grants envelope access.
+    Properties:
+      RoleName: !Sub "payrail-api-execution-${GitHubEnvironment}"
+      Description: !Sub "PayRail API Lambda execution role for ${GitHubEnvironment}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+      Policies:
+        - PolicyName: PayrailApiQueueProducer
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                  - sqs:GetQueueAttributes
+                  - sqs:GetQueueUrl
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:EmailProcessingQueue-${SSTStage}"
+      Tags:
+        - Key: Project
+          Value: PayRail
+        - Key: Environment
+          Value: !Ref SSTStage
+        - Key: ManagedBy
+          Value: CloudFormation
+        - Key: Owner
+          Value: PayRail
+
+  PayrailWorkerExecutionRole:
+    Type: AWS::IAM::Role
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Stable notification worker role. It consumes only the stage email
+          queue and has no provider credential or KMS access.
+        must:
+          - Retain on stack deletion while a Lambda may still reference it.
+          - Never receive KMS permissions or provider credential packages.
+          - Never receive database access in IAM.
+    Properties:
+      RoleName: !Sub "payrail-worker-execution-${GitHubEnvironment}"
+      Description: !Sub "PayRail worker Lambda execution role for ${GitHubEnvironment}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+      Policies:
+        - PolicyName: PayrailWorkerQueueConsumer
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:DeleteMessageBatch
+                  - sqs:ChangeMessageVisibility
+                  - sqs:ChangeMessageVisibilityBatch
+                  - sqs:GetQueueAttributes
+                  - sqs:GetQueueUrl
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:EmailProcessingQueue-${SSTStage}"
+      Tags:
+        - Key: Project
+          Value: PayRail
+        - Key: Environment
+          Value: !Ref SSTStage
+        - Key: ManagedBy
+          Value: CloudFormation
+        - Key: Owner
+          Value: PayRail
+
+Outputs:
+  RoleArn:
+    Description: Value for the AWS_ROLE_ARN secret in the matching GitHub environment.
+    Value: !GetAtt GitHubDeployRole.Arn
+  ApiExecutionRoleArn:
+    Description: Value for PAYRAIL_API_LAMBDA_ROLE_ARN in the matching GitHub environment.
+    Value: !GetAtt PayrailApiExecutionRole.Arn
+  WorkerExecutionRoleArn:
+    Description: Value for PAYRAIL_WORKER_LAMBDA_ROLE_ARN in the matching GitHub environment.
+    Value: !GetAtt PayrailWorkerExecutionRole.Arn

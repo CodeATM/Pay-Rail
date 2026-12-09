@@ -1,0 +1,33 @@
+name: Deploy Production
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    # Production dispatch is restricted to main. GitHub Environment required
+    # reviewers still gate the reusable workflow's deploy job. Migrations are
+    # deliberately NOT part of this path; use migrate-prod.yml instead.
+    if: >-
+      ${{
+        github.ref_type == 'branch' &&
+        (github.event_name == 'push' ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+      }}
+    uses: ./.github/workflows/deploy.yml
+    with:
+      stage: production
+      environment: production
+      aws_region: eu-north-1
+      run_migrations: false
+      run_seeds: false
+    secrets:
+      aws_role_arn: ${{ secrets.AWS_ROLE_ARN }}
+      database_url: ${{ secrets.DATABASE_URL }}
+      database_url_direct: ${{ secrets.DATABASE_URL_DIRECT }}
+      resend_api_key: ${{ secrets.RESEND_API_KEY }}

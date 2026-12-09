@@ -1,0 +1,63 @@
+{
+  "name": "payrail",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22",
+    "npm": ">=10"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=@payrail/api",
+    "build": "node scripts/build.mjs",
+    "typecheck": "npm run typecheck --workspaces --if-present && tsc --noEmit -p infrastructure/tsconfig.json",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:db:up": "docker compose -f docker/docker-compose.test.yml --env-file docker/.env.test up -d testing_db",
+    "test:db:down": "docker compose -f docker/docker-compose.test.yml --env-file docker/.env.test down",
+    "test:db:logs": "docker compose -f docker/docker-compose.test.yml --env-file docker/.env.test logs testing_db",
+    "test:watch": "vitest",
+    "db:generate": "npm run db:generate --workspace=@payrail/database",
+    "db:check": "npm run db:check --workspace=@payrail/database",
+    "db:migrate": "npm run db:migrate --workspace=@payrail/database",
+    "db:test:migrate": "tsx scripts/test-db-migrate.ts",
+    "db:test:reset": "tsx scripts/test-db-reset.ts",
+    "db:reset": "npm run db:reset --workspace=@payrail/database",
+    "db:reset:migrations": "npm run db:reset:migrations --workspace=@payrail/database",
+    "db:studio": "npm run db:studio --workspace=@payrail/database",
+    "db:local:up": "docker compose up -d postgres",
+    "db:local:down": "docker compose down",
+    "sst:dev": "node scripts/setup-sst-secret.mjs dev && sst dev --stage dev",
+    "deploy:local": "node scripts/deploy-local.mjs",
+    "deploy:dev": "node scripts/deploy-local.mjs dev",
+    "deploy:staging": "node scripts/deploy-local.mjs staging",
+    "deploy:production": "node scripts/deploy-local.mjs production",
+    "validate:config": "node scripts/validate-config.mjs",
+    "setup:sst": "node scripts/setup-sst-secret.mjs",
+    "email:preview": "tsx packages/email-contracts/src/preview.ts",
+    "email:dev": "tsx packages/email-contracts/src/preview.ts --all --serve",
+    "audit": "npm audit --omit=dev --audit-level=high",
+    "audit:full": "npm audit --audit-level=high"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.11.10",
+    "dotenv": "^16.6.1",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.15.0",
+    "pg": "^8.13.0",
+    "sst": "3.19.3",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "typescript-eslint": "^8.73.0",
+    "vitest": "^3.0.0",
+    "yaml": "^2.9.1"
+  }
+}

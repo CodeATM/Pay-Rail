@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "typeRoots": ["../node_modules/@types"],
+    "noEmit": true
+  },
+  "include": ["sst.config.ts", "stages.ts", "../sst.config.ts", "sst-globals.d.ts"]
+}

@@ -1,0 +1,31 @@
+{
+    "name": "@payrail/api",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "dev": "tsx watch src/index.ts",
+        "start": "tsx src/index.ts",
+        "typecheck": "tsc --noEmit"
+    },
+    "dependencies": {
+        "@payrail/config": "*",
+        "@payrail/database": "*",
+        "@payrail/email-contracts": "*",
+        "@payrail/provider-credentials": "*",
+        "@payrail/providers": "*",
+        "@payrail/shared": "*",
+        "@aws-sdk/client-kms": "^3.1173.0",
+        "@scalar/express-api-reference": "^0.8.0",
+        "argon2": "^0.44.0",
+        "drizzle-orm": "^0.45.4",
+        "express": "^4.21.2",
+        "serverless-http": "^3.2.0",
+        "zod": "^3.24.2"
+    },
+    "devDependencies": {
+        "@types/express": "^4.17.21",
+        "@types/supertest": "^6.0.2",
+        "supertest": "^7.0.0"
+    }
+}

@@ -1,0 +1,33 @@
+name: Deploy Dev
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    # Manual dispatch is only valid from the branch that owns this stage.
+    if: >-
+      ${{
+        github.ref_type == 'branch' &&
+        (github.event_name == 'push' ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev'))
+      }}
+    uses: ./.github/workflows/deploy.yml
+    with:
+      stage: dev
+      environment: development
+      aws_region: eu-north-1
+      run_migrations: true
+      run_seeds: false
+    # Secrets are environment-scoped in the reusable workflow's deploy job; the
+    # caller only forwards their names.
+    secrets:
+      aws_role_arn: ${{ secrets.AWS_ROLE_ARN }}
+      database_url: ${{ secrets.DATABASE_URL }}
+      database_url_direct: ${{ secrets.DATABASE_URL_DIRECT }}
+      resend_api_key: ${{ secrets.RESEND_API_KEY }}

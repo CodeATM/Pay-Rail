@@ -1,0 +1,55 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Account-wide GitHub Actions OIDC provider for PayRail. This provider is shared
+  by all stages and is retained when its stack is deleted so stage role stacks
+  keep working.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: >-
+      One IAM OIDC provider trusts token.actions.githubusercontent.com; each
+      environment gets its own role from github-oidc.yaml.
+    must:
+      - Deploy once in eu-north-1 before any PayRail GitHub deploy role stack.
+      - Do not delete this provider while any deploy role still references it.
+    owner: PayRail
+
+Rules:
+  RegionIsEuNorth1:
+    Assertions:
+      - AssertDescription: The OIDC provider must be created in eu-north-1.
+        Assert: !Equals [!Ref AWS::Region, eu-north-1]
+
+Resources:
+  GitHubOIDCProvider:
+    Type: AWS::IAM::OIDCProvider
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Account-level OIDC trust needed by all stage-specific deploy roles.
+          Thumbprints are omitted so IAM can track GitHub's CA certificates.
+        must:
+          - Reuse across all PayRail environments; create only one provider.
+          - Retain on stack deletion to avoid breaking existing deploy roles.
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+      Tags:
+        - Key: Project
+          Value: PayRail
+        - Key: Environment
+          Value: account
+        - Key: ManagedBy
+          Value: CloudFormation
+        - Key: Owner
+          Value: PayRail
+
+Outputs:
+  ProviderArn:
+    Description: ARN of the account-wide GitHub OIDC provider.
+    Value: !Ref GitHubOIDCProvider

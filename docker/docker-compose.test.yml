@@ -1,0 +1,11 @@
+# Test-only local Postgres. No Neon API key, branch, or cloud call is involved.
+# The container is disposable: global setup migrates and resets the database.
+services:
+  testing_db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: payrail_test
+      POSTGRES_USER: neon
+      POSTGRES_PASSWORD: npg
+    ports:
+      - "${TEST_DB_HOST_PORT:-5433}:5432"
